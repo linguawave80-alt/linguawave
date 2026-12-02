@@ -50,11 +50,23 @@ export function useSpeechRecognition({ lang, continuous = false, onFinal, onInte
     }
   }, []);
 
-  const stop = useCallback(() => {
+  // Hard cancel: discards anything not yet delivered (use for reset / phrase change / unmount).
+  const abort = useCallback(() => {
     wantRef.current = false;
     teardown();
     setListening(false);
   }, [teardown]);
+
+  // Graceful stop: lets the browser deliver the last pending result (the words just spoken)
+  // before closing. This is what Tutor and Practice need when the user taps the mic to finish.
+  const stop = useCallback(() => {
+    wantRef.current = false;
+    const rec = recRef.current;
+    if (!rec) { setListening(false); return; }
+    try { rec.stop(); } catch { abort(); return; }
+    clearTimeout(timerRef.current);
+    timerRef.current = setTimeout(abort, 1500);   // safety net if onend never fires
+  }, [abort]);
 
   const start = useCallback((): string | null => {
     const w = window as any;
@@ -107,7 +119,12 @@ export function useSpeechRecognition({ lang, continuous = false, onFinal, onInte
 
       rec.onend = () => {
         if (recRef.current !== rec) return;                             // stale recognizer
-        if (!(wantRef.current && continuous)) { recRef.current = null; setListening(false); return; }
+        if (!(wantRef.current && continuous)) {
+          clearTimeout(timerRef.current);
+          recRef.current = null;
+          setListening(false);
+          return;
+        }
         if (!started && ++failures >= 3) { fail('failed'); return; }
         timerRef.current = setTimeout(() => {
           if (!wantRef.current || recRef.current !== rec) return;
@@ -126,5 +143,5 @@ export function useSpeechRecognition({ lang, continuous = false, onFinal, onInte
   // stop everything on unmount
   useEffect(() => () => { wantRef.current = false; teardown(); }, [teardown]);
 
-  return { supported, listening, text, setText, error, start, stop };
+  return { supported, listening, text, setText, error, start, stop, abort };
 }
